@@ -43,6 +43,10 @@ searchable. Add descriptive words to the documents and retry. A document
 containing only stop words can be accepted if the resulting corpus still
 contains indexable terms.
 
+`POST /ingest` allows one running batch and one waiting request per process.
+When both slots are in use, it returns HTTP 503 with
+`{"detail":"Ingestion queue is full"}` before applying the batch.
+
 Search
 
 - `POST /search`

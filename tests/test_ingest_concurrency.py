@@ -5,12 +5,13 @@ from dataclasses import replace
 
 import httpx
 import pytest
+from anyio.to_thread import current_default_thread_limiter
 
 import app as api
 from store import DocumentStore
 
 
-def test_search_uses_live_index_during_tfidf_rebuild(monkeypatch):
+def test_search_uses_live_index_when_ingest_queue_is_full(monkeypatch, tmp_path):
     store = DocumentStore()
     store.ingest([{"id": "existing", "text": "postgres backup"}])
     rebuild = DocumentStore._rebuild_vectorizer
@@ -19,7 +20,10 @@ def test_search_uses_live_index_during_tfidf_rebuild(monkeypatch):
 
     async def scenario():
         loop = asyncio.get_running_loop()
+        shared_workers = current_default_thread_limiter()
+        shared_workers.total_tokens = 2
         rebuild_entered = asyncio.Event()
+        queued = asyncio.Event()
         release = threading.Event()
         watchdog_expired = threading.Event()
 
@@ -33,16 +37,39 @@ def test_search_uses_live_index_during_tfidf_rebuild(monkeypatch):
         monkeypatch.setattr(DocumentStore, "_rebuild_vectorizer", gated_rebuild)
         transport = httpx.ASGITransport(app=api.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            headers = {"X-API-Key": "test-key"}
             pending_ingest = asyncio.create_task(client.post(
                 "/ingest",
-                headers={"X-API-Key": "test-key"},
+                headers=headers,
                 json={"documents": [
                     {"id": "new", "content": "postgres replication", "metadata": {"version": 1}},
                 ]},
             ))
+            pending = [pending_ingest]
             query = {"query": "postgres replication", "k": 1}
             try:
                 await asyncio.wait_for(rebuild_entered.wait(), timeout=5)
+                assert shared_workers.borrowed_tokens == 0
+                reserve = api._ingest_worker._reserve_slot
+
+                def observe_reservation():
+                    slot = reserve()
+                    queued.set()
+                    return slot
+
+                monkeypatch.setattr(api._ingest_worker, "_reserve_slot", observe_reservation)
+                second = asyncio.create_task(client.post("/ingest", headers=headers, json={
+                    "documents": [{"id": "queued", "text": "python interpreter"}],
+                }))
+                pending.append(second)
+                await asyncio.wait_for(queued.wait(), timeout=5)
+                assert shared_workers.borrowed_tokens == 0
+                excess = await asyncio.wait_for(client.post("/ingest", headers=headers, json={
+                    "documents": [{"id": "rejected", "text": "vector scoring"}],
+                }), timeout=5)
+                assert excess.status_code == 503
+                assert excess.json() == {"detail": "Ingestion queue is full"}
+
                 health = await asyncio.wait_for(client.get("/health"), timeout=5)
                 assert health.status_code == 200
                 assert health.json() == {"status": "ok"}
@@ -51,12 +78,18 @@ def test_search_uses_live_index_during_tfidf_rebuild(monkeypatch):
                 hit, = searched.json()["results"]
                 assert hit["id"] == "existing"
                 assert hit["text"] == "postgres backup"
-                assert not watchdog_expired.is_set(), "ingestion blocked the event loop"
+                snapshot = await asyncio.wait_for(client.post(
+                    "/snapshot/save", headers=headers, json={"path": str(tmp_path / "before.pkl")},
+                ), timeout=5)
+                assert snapshot.status_code == 200
+                assert snapshot.json()["documents"] == 1
+                assert not watchdog_expired.is_set()
                 assert not pending_ingest.done()
+                assert not second.done()
             finally:
                 release.set()
                 await asyncio.wait_for(
-                    asyncio.gather(pending_ingest, return_exceptions=True), timeout=5,
+                    asyncio.gather(*pending, return_exceptions=True), timeout=5,
                 )
 
             assert not watchdog_expired.is_set()
@@ -65,6 +98,8 @@ def test_search_uses_live_index_during_tfidf_rebuild(monkeypatch):
             summary = ingested.json()
             assert summary.pop("time_s") >= 0
             assert summary == {"received": 1, "ingested": 1, "updated": 0, "total": 2}
+            assert second.result().status_code == 200
+            assert second.result().json()["total"] == 3
 
             searched = await asyncio.wait_for(client.post("/search", json=query), timeout=5)
             assert searched.status_code == 200

@@ -28,8 +28,8 @@ def test_snapshot_overload_does_not_block_health(monkeypatch, tmp_path, caplog, 
     )
     caplog.set_level(logging.INFO, logger=api.logger.name)
     # Admission and start for the first request, admission for the second,
-    # first completion, then the second request's start and completion.
-    ticks = iter([0.0, 0.125, 0.25, 1.0, 1.125, 1.375])
+    # the rejected attempt, first completion, then second start and completion.
+    ticks = iter([0.0, 0.125, 0.25, 0.5, 1.0, 1.125, 1.375])
     monkeypatch.setattr(api, "_snapshot_clock", lambda: next(ticks, 2.0))
     second_action = "load" if first_action == "save" else "save"
     first_operation = getattr(live, first_action)
@@ -74,14 +74,14 @@ def test_snapshot_overload_does_not_block_health(monkeypatch, tmp_path, caplog, 
             try:
                 await asyncio.wait_for(entered.wait(), timeout=5)
                 assert not watchdog_expired.is_set(), "snapshot operation blocked the event loop"
-                reserve = api._reserve_snapshot_slot
+                reserve = api._snapshot_worker._reserve_slot
 
                 def observe_reservation():
                     slot = reserve()
                     queued.set()
                     return slot
 
-                monkeypatch.setattr(api, "_reserve_snapshot_slot", observe_reservation)
+                monkeypatch.setattr(api._snapshot_worker, "_reserve_slot", observe_reservation)
                 second = asyncio.create_task(request(second_action, request_id="queued-request"))
                 await asyncio.wait_for(queued.wait(), timeout=5)
                 excess_path = tmp_path / "excess.pkl"
@@ -137,8 +137,8 @@ def test_snapshot_cancellation_keeps_worker_slot(monkeypatch, tmp_path, caplog, 
     active_path = tmp_path / "active.pkl"
     cancelled_path = tmp_path / "cancelled.pkl"
     replacement_path = tmp_path / "replacement.pkl"
-    reserve = api._reserve_snapshot_slot
-    submit = api._snapshot_executor.submit
+    reserve = api._snapshot_worker._reserve_slot
+    submit = api._snapshot_worker._executor.submit
     monkeypatch.setattr(api, "store", live)
     monkeypatch.setattr(
         api, "settings", replace(api.settings, api_key="test-key", request_logging=True),
@@ -171,8 +171,8 @@ def test_snapshot_cancellation_keeps_worker_slot(monkeypatch, tmp_path, caplog, 
             return future
 
         monkeypatch.setattr(live, "save", gated_save)
-        monkeypatch.setattr(api, "_reserve_snapshot_slot", observe_reservation)
-        monkeypatch.setattr(api._snapshot_executor, "submit", observe_submission)
+        monkeypatch.setattr(api._snapshot_worker, "_reserve_slot", observe_reservation)
+        monkeypatch.setattr(api._snapshot_worker._executor, "submit", observe_submission)
         transport = httpx.ASGITransport(app=api.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             async def request(path):

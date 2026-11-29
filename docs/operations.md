@@ -42,7 +42,11 @@ checks the ranked results, the configured `k` limit, and the fallback label.
 
 TF-IDF ingestion
 
-`/ingest` runs the document update and index rebuild in the shared thread pool.
+`/ingest` runs document updates and index rebuilds on a dedicated worker. It
+allows one active batch and one waiting request per process. Excess requests
+return HTTP 503 before dispatch. Cancelling a waiting request frees its slot.
+Once a batch reaches the worker, it holds the slot until execution finishes.
+
 Ingestion holds a writer lock from copying the current corpus through fitting
 the candidate index and publishing it. Search can use the previous corpus while
 the fit runs. On success, the documents and index switch together under the lock
@@ -50,9 +54,10 @@ used by search. A failed fit leaves the previous corpus searchable. The two
 versions can occupy memory at the same time during the rebuild.
 
 The writer lock also covers reset and restore publication. An ingest waiting
-for that lock starts from the corpus published by the preceding writer. Ingestion
-and search still share worker capacity, and publication can wait for an active
-search to finish.
+for that lock starts from the corpus published by the preceding writer.
+Ingestion and snapshot operations have separate workers and queues. A search
+can keep reading during a rebuild, and publication can wait for that search
+to finish.
 
 Rate limiting
 
@@ -108,9 +113,9 @@ Backup and restore
 
 When request logging is enabled, each completed snapshot worker operation emits
 a `snapshot_complete` record with its request ID, action, and outcome. Match the
-ID to the `X-Request-ID` response header or the request log. `queue_ms` measures
-admission to worker start, including the handoff to the executor. `worker_ms`
-measures the snapshot operation itself, including file I/O and any index rebuild.
+ID to the `X-Request-ID` response header or the request log. `queue_ms` covers
+the time from the admission attempt to worker start, including the handoff to
+the executor. `worker_ms` covers file I/O and any index rebuild.
 High queue time points to earlier work occupying the worker. High worker time
 points to the operation itself. The worker records completion even if the caller
 has stopped waiting. Requests rejected with `503` appear in the request log.

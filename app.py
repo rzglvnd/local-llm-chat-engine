@@ -1,9 +1,8 @@
-import asyncio
 import json
 import logging
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from threading import Lock
 from typing import Any, Callable, Dict, Iterator, List, Literal, Optional
 from uuid import uuid4
@@ -15,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from bounded_worker import BoundedWorker, WorkerQueueFull
 from engine import EchoModel
 from rate_limit import InMemoryRateLimiter
 from settings import load_settings
@@ -82,10 +82,9 @@ if settings.cors_origins:
 
 store = DocumentStore()
 model = EchoModel()
-# Snapshot requests queue separately so they cannot consume chat and search workers.
-_snapshot_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="snapshot")
-_snapshot_admission_lock = Lock()
-_snapshot_slots: list[asyncio.Future[None]] = []
+# Keep filesystem work and TF-IDF rebuilds away from chat and search workers.
+_snapshot_worker = BoundedWorker("Snapshot", logger)
+_ingest_worker = BoundedWorker("Ingestion", logger)
 _snapshot_clock = time.perf_counter
 
 app.state.rate_limiter = InMemoryRateLimiter(
@@ -367,7 +366,9 @@ async def ready():
 async def ingest(payload: IngestRequest, _: None = Depends(require_api_key)):
     documents = _normalize_documents(payload.documents)
     try:
-        return await run_in_threadpool(store.ingest, documents)
+        return await _ingest_worker.run(partial(store.ingest, documents))
+    except WorkerQueueFull as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
     except EmptyVocabularyError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -535,34 +536,8 @@ def _load_snapshot(path: str) -> int:
     return store.load(path)
 
 
-def _reserve_snapshot_slot() -> asyncio.Future[None]:
-    slot = asyncio.get_running_loop().create_future()
-    with _snapshot_admission_lock:
-        # Keep at most one waiting request behind the running operation.
-        if len(_snapshot_slots) >= 2:
-            raise HTTPException(status_code=503, detail="Snapshot queue is full")
-        if not _snapshot_slots:
-            slot.set_result(None)
-        _snapshot_slots.append(slot)
-    return slot
-
-
-def _wake_snapshot_slot(slot: asyncio.Future[None]) -> None:
-    if not slot.done():
-        slot.set_result(None)
-
-
-def _release_snapshot_slot(slot: asyncio.Future[None]) -> None:
-    with _snapshot_admission_lock:
-        was_first = _snapshot_slots[0] is slot
-        _snapshot_slots.remove(slot)
-        if was_first and _snapshot_slots:
-            next_slot = _snapshot_slots[0]
-            next_slot.get_loop().call_soon_threadsafe(_wake_snapshot_slot, next_slot)
-
-
 def _execute_snapshot(
-    operation: Callable[[str], int], path: str, action: str, request_id: str, admitted_at: float,
+    operation: Callable[[str], int], path: str, action: str, request_id: str, requested_at: float,
 ) -> int:
     started_at = _snapshot_clock()
     outcome = "succeeded"
@@ -577,38 +552,20 @@ def _execute_snapshot(
             logger.info(
                 "snapshot_complete request_id=%r action=%s outcome=%s queue_ms=%.2f worker_ms=%.2f",
                 request_id, action, outcome,
-                (started_at - admitted_at) * 1000, (finished_at - started_at) * 1000,
+                (started_at - requested_at) * 1000, (finished_at - started_at) * 1000,
             )
 
 
 async def _run_snapshot(
     operation: Callable[[str], int], path: str, *, action: str, request_id: str,
 ) -> int:
-    slot = _reserve_snapshot_slot()
+    requested_at = _snapshot_clock()
     try:
-        admitted_at = _snapshot_clock()
-        await slot
-        work = _snapshot_executor.submit(
-            _execute_snapshot, operation, path, action, request_id, admitted_at,
+        return await _snapshot_worker.run(
+            partial(_execute_snapshot, operation, path, action, request_id, requested_at),
         )
-    except BaseException:
-        _release_snapshot_slot(slot)
-        raise
-    # The worker owns the slot once submitted, even if its requester is cancelled.
-    work.add_done_callback(lambda _: _release_snapshot_slot(slot))
-    result = asyncio.wrap_future(work)
-    try:
-        return await asyncio.shield(result)
-    except asyncio.CancelledError:
-        result.add_done_callback(_log_abandoned_snapshot_error)
-        raise
-
-
-def _log_abandoned_snapshot_error(result: asyncio.Future[int]) -> None:
-    if not result.cancelled():
-        error = result.exception()
-        if error is not None:
-            logger.error("Snapshot operation failed after request cancellation", exc_info=error)
+    except WorkerQueueFull as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
 
 
 @app.post("/snapshot/save")
