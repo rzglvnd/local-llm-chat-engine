@@ -100,10 +100,13 @@ Backup and restore
   atomically replacing the snapshot. A write or replacement error preserves the
   previous file. The process needs write access to the destination directory.
   Power-loss durability would require additional filesystem synchronization.
-- Restore builds a replacement index before acquiring both store locks to install
-  the documents and index together. A read or rebuild failure leaves the current
-  index searchable. A successful restore supersedes any ingestion that finished
-  before the swap. Both indexes can be in memory during the rebuild.
+- Restore checks that the decoded `ids`, `docs`, and `metadatas` lists have the
+  same length, document texts are strings, and IDs are unique after conversion
+  to strings. Three empty lists restore an empty corpus. Restore fits the
+  replacement before acquiring both store locks to install it. A read,
+  validation, or rebuild failure leaves the current index searchable. A
+  successful restore supersedes ingestion that finished before the swap.
+  Both indexes can be in memory during the rebuild.
 - Snapshot responses count the documents captured by save or installed by load.
 - A dedicated worker executes one HTTP snapshot operation at a time per process.
   Directory creation, file checks, serialization, and index rebuilding run on

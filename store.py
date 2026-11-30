@@ -193,12 +193,28 @@ class DocumentStore:
         with open(path, "rb") as f:
             data = pickle.load(f)
 
+        if not isinstance(data, dict):
+            raise ValueError("Snapshot must be a dictionary.")
+        ids = data.get("ids")
+        docs = data.get("docs")
+        metadatas = data.get("metadatas")
+        if not (isinstance(ids, list) and isinstance(docs, list) and isinstance(metadatas, list)):
+            raise ValueError("Snapshot must contain ids, docs, and metadatas lists.")
+        if len(ids) != len(docs) or len(metadatas) != len(docs):
+            raise ValueError("Snapshot ids, docs, and metadatas lists must have the same length.")
+        if any(not isinstance(text, str) for text in docs):
+            raise ValueError("Snapshot document texts must be strings.")
+        normalized_ids = [str(doc_id) for doc_id in ids]
+        id_to_index = {doc_id: i for i, doc_id in enumerate(normalized_ids)}
+        if len(id_to_index) != len(normalized_ids):
+            raise ValueError("Snapshot IDs must be unique after conversion to strings.")
+
         # Fit against a separate store so a failed rebuild leaves live data usable.
         restored = DocumentStore()
-        restored.ids = [str(x) for x in data.get("ids", [])]
-        restored.docs = data.get("docs", [])
-        restored.metadatas = data.get("metadatas", [])
-        restored._id_to_index = {doc_id: i for i, doc_id in enumerate(restored.ids)}
+        restored.ids = normalized_ids
+        restored.docs = docs
+        restored.metadatas = metadatas
+        restored._id_to_index = id_to_index
         restored._rebuild_vectorizer()
         documents = len(restored.docs)
 

@@ -167,3 +167,78 @@ def test_failed_snapshot_rebuild_preserves_live_store(tmp_path):
     update = store.ingest([{"id": "one", "text": "postgres logical replication"}])
     assert update["updated"] == 1
     assert update["total"] == 2
+
+
+@pytest.mark.parametrize("snapshot, message", [
+    pytest.param([], "must be a dictionary", id="invalid-root"),
+    pytest.param({}, "must contain ids, docs, and metadatas lists", id="missing-fields"),
+    pytest.param(
+        {"ids": ["one"], "docs": "postgres recovery", "metadatas": [{}]},
+        "must contain ids, docs, and metadatas lists", id="invalid-list",
+    ),
+    pytest.param(
+        {
+            "ids": ["one"],
+            "docs": ["postgres recovery", "python interpreter"],
+            "metadatas": [{}, {}],
+        },
+        "lists must have the same length", id="missing-id",
+    ),
+    pytest.param(
+        {"ids": ["one"], "docs": ["postgres recovery"], "metadatas": []},
+        "lists must have the same length", id="missing-metadata",
+    ),
+    pytest.param(
+        {"ids": ["one"], "docs": [None], "metadatas": [{}]},
+        "document texts must be strings", id="invalid-text",
+    ),
+    pytest.param(
+        {
+            "ids": [1, "1"],
+            "docs": ["postgres recovery", "python interpreter"],
+            "metadatas": [{}, {}],
+        },
+        "IDs must be unique", id="duplicate-normalized-id",
+    ),
+])
+def test_restore_rejects_invalid_snapshot_before_fitting(monkeypatch, tmp_path, snapshot, message):
+    store = DocumentStore()
+    store.ingest([{"id": "live", "text": "postgres backup", "metadata": {"version": 1}}])
+    before = store.search("postgres backup", k=2)
+    stats = store.stats()
+    path = tmp_path / "invalid.pkl"
+    path.write_bytes(store_module.pickle.dumps(snapshot))
+
+    def unexpected_fit(self):
+        pytest.fail("restore tried to fit an invalid snapshot")
+
+    monkeypatch.setattr(DocumentStore, "_rebuild_vectorizer", unexpected_fit)
+    with pytest.raises(ValueError, match=message):
+        store.load(path)
+
+    assert store.stats() == stats
+    assert store.search("postgres backup", k=2) == before
+
+
+def test_restore_accepts_empty_saved_snapshot(tmp_path):
+    path = tmp_path / "empty.pkl"
+    assert DocumentStore().save(path) == 0
+
+    store = DocumentStore()
+    store.ingest([{"id": "live", "text": "postgres backup"}])
+    assert store.load(path) == 0
+    assert store.stats() == {"documents": 0, "index_ready": False}
+    assert store.search("postgres backup") == []
+
+
+def test_restore_normalizes_legacy_numeric_id(tmp_path):
+    path = tmp_path / "legacy.pkl"
+    path.write_bytes(store_module.pickle.dumps({
+        "ids": [7], "docs": ["postgres recovery"], "metadatas": [{"source": "legacy"}],
+    }))
+
+    store = DocumentStore()
+    assert store.load(path) == 1
+    hit, = store.search("postgres recovery", k=1)
+    assert hit["id"] == "7"
+    assert hit["metadata"] == {"source": "legacy"}
