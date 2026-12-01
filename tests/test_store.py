@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 import app as api
 import store as store_module
-from local_llm_chat_engine.store import DocumentStore, EmptyVocabularyError
+from local_llm_chat_engine.store import DocumentStore, EmptyVocabularyError, InvalidSnapshotError
 
 
 def test_ingest_and_search():
@@ -213,7 +213,7 @@ def test_restore_rejects_invalid_snapshot_before_fitting(monkeypatch, tmp_path, 
         pytest.fail("restore tried to fit an invalid snapshot")
 
     monkeypatch.setattr(DocumentStore, "_rebuild_vectorizer", unexpected_fit)
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(InvalidSnapshotError, match=message):
         store.load(path)
 
     assert store.stats() == stats

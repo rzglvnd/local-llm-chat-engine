@@ -15,6 +15,10 @@ class EmptyVocabularyError(ValueError):
     """The resulting corpus contains no terms the TF-IDF analyzer can index."""
 
 
+class InvalidSnapshotError(ValueError):
+    """Snapshot data could not be decoded or has an invalid document structure."""
+
+
 class DocumentStore:
     """In-memory document store with TF-IDF retrieval.
 
@@ -191,23 +195,28 @@ class DocumentStore:
 
     def load(self, path: str) -> int:
         with open(path, "rb") as f:
-            data = pickle.load(f)
+            try:
+                data = pickle.load(f)
+            except (pickle.UnpicklingError, EOFError) as error:
+                raise InvalidSnapshotError("Snapshot could not be decoded.") from error
 
         if not isinstance(data, dict):
-            raise ValueError("Snapshot must be a dictionary.")
+            raise InvalidSnapshotError("Snapshot must be a dictionary.")
         ids = data.get("ids")
         docs = data.get("docs")
         metadatas = data.get("metadatas")
         if not (isinstance(ids, list) and isinstance(docs, list) and isinstance(metadatas, list)):
-            raise ValueError("Snapshot must contain ids, docs, and metadatas lists.")
+            raise InvalidSnapshotError("Snapshot must contain ids, docs, and metadatas lists.")
         if len(ids) != len(docs) or len(metadatas) != len(docs):
-            raise ValueError("Snapshot ids, docs, and metadatas lists must have the same length.")
+            raise InvalidSnapshotError(
+                "Snapshot ids, docs, and metadatas lists must have the same length."
+            )
         if any(not isinstance(text, str) for text in docs):
-            raise ValueError("Snapshot document texts must be strings.")
+            raise InvalidSnapshotError("Snapshot document texts must be strings.")
         normalized_ids = [str(doc_id) for doc_id in ids]
         id_to_index = {doc_id: i for i, doc_id in enumerate(normalized_ids)}
         if len(id_to_index) != len(normalized_ids):
-            raise ValueError("Snapshot IDs must be unique after conversion to strings.")
+            raise InvalidSnapshotError("Snapshot IDs must be unique after conversion to strings.")
 
         # Fit against a separate store so a failed rebuild leaves live data usable.
         restored = DocumentStore()

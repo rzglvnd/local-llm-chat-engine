@@ -18,7 +18,7 @@ from bounded_worker import BoundedWorker, WorkerQueueFull
 from engine import EchoModel
 from rate_limit import InMemoryRateLimiter
 from settings import load_settings
-from store import DocumentStore, EmptyVocabularyError
+from store import DocumentStore, EmptyVocabularyError, InvalidSnapshotError
 
 settings = load_settings()
 
@@ -531,9 +531,19 @@ def _save_snapshot(path: str) -> int:
 
 
 def _load_snapshot(path: str) -> int:
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail=f"Snapshot not found at '{path}'")
-    return store.load(path)
+    try:
+        return store.load(path)
+    except FileNotFoundError as error:
+        if error.filename != path:
+            raise
+        raise HTTPException(status_code=404, detail=f"Snapshot not found at '{path}'") from error
+    except (InvalidSnapshotError, EmptyVocabularyError) as error:
+        reason = str(error)
+        if isinstance(error, EmptyVocabularyError):
+            reason = "Snapshot has no indexable terms."
+        raise HTTPException(
+            status_code=422, detail=f"{reason} Select a valid TF-IDF snapshot and retry.",
+        ) from error
 
 
 def _execute_snapshot(

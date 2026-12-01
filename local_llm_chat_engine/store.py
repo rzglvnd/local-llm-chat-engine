@@ -1,3 +1,3 @@
-from store import DocumentStore, EmptyVocabularyError
+from store import DocumentStore, EmptyVocabularyError, InvalidSnapshotError
 
-__all__ = ["DocumentStore", "EmptyVocabularyError"]
+__all__ = ["DocumentStore", "EmptyVocabularyError", "InvalidSnapshotError"]

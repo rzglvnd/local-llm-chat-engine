@@ -1,3 +1,6 @@
+import pickle
+
+import pytest
 from fastapi.testclient import TestClient
 from sklearn.feature_extraction.text import TfidfVectorizer
 
@@ -122,6 +125,51 @@ def test_snapshot_save_and_load(tmp_path) -> None:
 
     loaded_search = client.post("/search", json={"query": "stateful", "k": 3}).json()["results"]
     assert len(loaded_search) == 1
+
+
+@pytest.mark.parametrize("contents, reason", [
+    pytest.param(
+        pickle.dumps({"ids": [], "docs": ["candidate index"], "metadatas": [{}]}),
+        "lists must have the same length", id="malformed",
+    ),
+    pytest.param(pickle.dumps({})[:-1], "could not be decoded", id="truncated"),
+    pytest.param(b"", "could not be decoded", id="empty-file"),
+    pytest.param(
+        pickle.dumps({"ids": ["candidate"], "docs": ["the and"], "metadatas": [{}]}),
+        "no indexable terms", id="empty-vocabulary",
+    ),
+])
+def test_snapshot_load_returns_422_and_preserves_search(tmp_path, contents, reason) -> None:
+    store.ingest([{"id": "live", "text": "postgres recovery"}])
+    path = tmp_path / "invalid.pkl"
+    path.write_bytes(contents)
+    http = TestClient(app, raise_server_exceptions=False)
+    query = {"query": "postgres recovery", "k": 1}
+    before = http.post("/search", json=query)
+    assert before.status_code == 200
+
+    response = http.post("/snapshot/load", json={"path": str(path)})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert reason in detail
+    assert detail.endswith("Select a valid TF-IDF snapshot and retry.")
+    after = http.post("/search", json=query)
+    assert after.status_code == 200
+    assert after.json() == before.json()
+
+
+def test_snapshot_load_permission_error_is_a_server_error(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "unreadable.pkl"
+    store.save(path)
+
+    def deny_open(*args, **kwargs):
+        raise PermissionError("snapshot read denied")
+
+    monkeypatch.setattr("store.open", deny_open, raising=False)
+    http = TestClient(app, raise_server_exceptions=False)
+    response = http.post("/snapshot/load", json={"path": str(path)})
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
 
 
 def test_rate_limit_enforced_on_non_exempt_route() -> None:

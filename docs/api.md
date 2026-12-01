@@ -132,3 +132,9 @@ Response JSON (load):
 ```json
 { "loaded": "./data/store.pkl", "documents": 123 }
 ```
+
+Restore returns HTTP 404 when the requested file is missing. It returns HTTP
+422 for truncated data, an invalid document structure, or a nonempty corpus
+with no indexable terms. The `detail` field explains the failure and advises
+selecting a valid TF-IDF snapshot. Search continues to use the current index.
+Unexpected I/O failures return HTTP 500.
