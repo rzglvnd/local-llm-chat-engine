@@ -14,8 +14,12 @@ def snapshot_path(monkeypatch, tmp_path):
     monkeypatch.setattr(
         api, "settings", replace(api.settings, snapshot_path=str(path), autoload_snapshot=True),
     )
-    monkeypatch.setattr(api.app.state, "snapshot_autoload_status", "pending")
-    return path
+    original_status = api.app.state.snapshot_autoload_status
+    api.app.state.snapshot_autoload_status = "pending"
+    try:
+        yield path
+    finally:
+        api.app.state.snapshot_autoload_status = original_status
 
 
 @pytest.mark.parametrize("kind, expected_status, documents", [
