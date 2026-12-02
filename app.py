@@ -95,29 +95,30 @@ app.state.rate_limiter = InMemoryRateLimiter(
 rate_limit_exempt_paths = set(settings.rate_limit_exempt_paths or [])
 rate_limit_exempt_paths.update({"/health", "/ready"})
 app.state.rate_limit_exempt_paths = rate_limit_exempt_paths
+app.state.snapshot_autoload_status = "pending"
 
 
 @app.on_event("startup")
 async def startup_load_snapshot() -> None:
     if not settings.autoload_snapshot:
+        app.state.snapshot_autoload_status = "disabled"
         return
 
     snapshot_path = settings.snapshot_path
-    if not os.path.exists(snapshot_path):
-        logger.info("snapshot autoload skipped: file does not exist (%s)", snapshot_path)
-        return
-
     try:
-        store.load(snapshot_path)
-        logger.info(
-            "snapshot autoloaded from %s with %s docs",
-            snapshot_path,
-            store.stats()["documents"],
-        )
-    except Exception:
+        documents = store.load(snapshot_path)
+    except Exception as error:
+        if isinstance(error, FileNotFoundError) and error.filename == snapshot_path:
+            app.state.snapshot_autoload_status = "missing"
+            logger.info("snapshot autoload skipped: file does not exist (%s)", snapshot_path)
+            return
+        app.state.snapshot_autoload_status = "failed"
         logger.exception("snapshot autoload failed for %s", snapshot_path)
         if settings.fail_on_snapshot_error:
             raise
+    else:
+        app.state.snapshot_autoload_status = "loaded"
+        logger.info("snapshot autoloaded from %s with %s docs", snapshot_path, documents)
 
 
 def _model_dump(model_obj: BaseModel) -> Dict[str, Any]:
@@ -282,6 +283,7 @@ def _backend_status() -> Dict[str, Any]:
             "snapshot": {
                 "path": settings.snapshot_path,
                 "autoload": settings.autoload_snapshot,
+                "autoload_status": app.state.snapshot_autoload_status,
             },
         },
     }

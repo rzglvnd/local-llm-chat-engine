@@ -12,6 +12,17 @@ Health
 - `GET /health` → liveness check.
 - `GET /ready` → backend readiness and optional dependency status.
 
+`GET /ready` reports the startup restore outcome in `runtime.snapshot.autoload_status`.
+
+- `disabled` means automatic restore was turned off.
+- `missing` means the configured snapshot file was absent.
+- `loaded` means the snapshot restored successfully, including a valid empty snapshot.
+- `failed` means startup attempted a restore and encountered an error.
+- `pending` means the startup handler has yet to report an outcome.
+
+This field describes startup. `stores.tfidf` reflects the current corpus after
+ingestion or manual restore.
+
 Rate limit headers (when enabled)
 
 - `x-ratelimit-limit`

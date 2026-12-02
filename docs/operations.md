@@ -14,10 +14,16 @@ Health checks
 `/ready` awaits status collection in the framework's shared thread pool. TF-IDF
 statistics acquire the store lock, which can be held by a chat retrieval worker.
 Readiness waits for that lock in a worker so the wait itself does not block the
-event loop or prevent `/health` from responding. The successful HTTP 200 payload
-is unchanged; an unhandled status-collection failure still returns HTTP 500.
+event loop or prevent `/health` from responding. Successful status collection
+returns HTTP 200. An unhandled status-collection failure returns HTTP 500.
 The endpoint reports backend state and availability flags, not active provider
 connectivity or a new readiness policy.
+
+After startup, check `runtime.snapshot.autoload_status` for the automatic restore
+outcome. With `LOCAL_LLM_FAIL_ON_SNAPSHOT_ERROR=false`, a failed restore is
+reported as `failed` and `/ready` can return HTTP 200. With strict mode enabled,
+a restore error aborts startup. A missing file is reported as `missing` in either
+mode. A valid empty snapshot reports `loaded` with zero documents.
 
 This adds no probe deadline or fail-fast response. Readiness can still wait for
 worker capacity or the store lock. Other endpoints that perform synchronous
