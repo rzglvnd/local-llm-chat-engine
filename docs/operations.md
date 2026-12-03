@@ -24,6 +24,8 @@ outcome. With `LOCAL_LLM_FAIL_ON_SNAPSHOT_ERROR=false`, a failed restore is
 reported as `failed` and `/ready` can return HTTP 200. With strict mode enabled,
 a restore error aborts startup. A missing file is reported as `missing` in either
 mode. A valid empty snapshot reports `loaded` with zero documents.
+File reads and index rebuilding run in a worker thread. The server waits for
+the restore outcome before startup completes.
 
 This adds no probe deadline or fail-fast response. Readiness can still wait for
 worker capacity or the store lock. Other endpoints that perform synchronous

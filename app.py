@@ -106,7 +106,7 @@ async def startup_load_snapshot() -> None:
 
     snapshot_path = settings.snapshot_path
     try:
-        documents = store.load(snapshot_path)
+        documents = await run_in_threadpool(store.load, snapshot_path)
     except Exception as error:
         if isinstance(error, FileNotFoundError) and error.filename == snapshot_path:
             app.state.snapshot_autoload_status = "missing"

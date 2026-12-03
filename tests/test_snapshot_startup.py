@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from dataclasses import replace
 
 import pytest
@@ -57,6 +59,37 @@ def test_readiness_reports_startup_snapshot_outcome(
         "path": str(snapshot_path), "autoload": autoload, "autoload_status": expected_status,
     }
     assert body["stores"]["tfidf"] == {"documents": documents, "index_ready": documents > 0}
+
+
+def test_startup_awaits_restore_without_blocking_event_loop(monkeypatch, snapshot_path):
+    api.store.save(snapshot_path)
+    load = api.store.load
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        restore_started = asyncio.Event()
+        release_restore = threading.Event()
+
+        def gated_load(path):
+            loop.call_soon_threadsafe(restore_started.set)
+            assert release_restore.wait(timeout=5), "startup restore blocked the event loop"
+            return load(path)
+
+        async def run_startup():
+            async with api.app.router.lifespan_context(api.app):
+                assert api.app.state.snapshot_autoload_status == "loaded"
+
+        monkeypatch.setattr(api.store, "load", gated_load)
+        startup = asyncio.create_task(run_startup())
+        try:
+            await asyncio.wait_for(restore_started.wait(), timeout=5)
+            assert not startup.done()
+            assert api.app.state.snapshot_autoload_status == "pending"
+        finally:
+            release_restore.set()
+            await asyncio.wait_for(startup, timeout=5)
+
+    asyncio.run(scenario())
 
 
 def test_strict_startup_records_failed_snapshot_and_raises(monkeypatch, snapshot_path):
