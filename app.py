@@ -2,9 +2,10 @@ import json
 import logging
 import os
 import time
+from contextlib import asynccontextmanager
 from functools import partial
 from threading import Lock
-from typing import Any, Callable, Dict, Iterator, List, Literal, Optional
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Literal, Optional
 from uuid import uuid4
 
 from anyio import CancelScope
@@ -69,7 +70,15 @@ except Exception:
     HuggingFaceAdapter = None
     hf_adapter_available = False
 
-app = FastAPI(title="Local LLM Chat Engine")
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    application.state.snapshot_autoload_status = "pending"
+    await startup_load_snapshot()
+    yield
+
+
+app = FastAPI(title="Local LLM Chat Engine", lifespan=lifespan)
 
 if settings.cors_origins:
     app.add_middleware(
@@ -98,7 +107,6 @@ app.state.rate_limit_exempt_paths = rate_limit_exempt_paths
 app.state.snapshot_autoload_status = "pending"
 
 
-@app.on_event("startup")
 async def startup_load_snapshot() -> None:
     if not settings.autoload_snapshot:
         app.state.snapshot_autoload_status = "disabled"

@@ -25,7 +25,10 @@ reported as `failed` and `/ready` can return HTTP 200. With strict mode enabled,
 a restore error aborts startup. A missing file is reported as `missing` in either
 mode. A valid empty snapshot reports `loaded` with zero documents.
 File reads and index rebuilding run in a worker thread. The server waits for
-the restore outcome before startup completes.
+the restore outcome before startup completes. The FastAPI lifespan handler resets
+the autoload outcome to `pending` and attempts the configured restore once each
+time the application starts. Tests enter this lifecycle with `with TestClient(app)`
+or the application's lifespan context manager.
 
 This adds no probe deadline or fail-fast response. Readiness can still wait for
 worker capacity or the store lock. Other endpoints that perform synchronous

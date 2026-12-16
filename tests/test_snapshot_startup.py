@@ -61,6 +61,26 @@ def test_readiness_reports_startup_snapshot_outcome(
     assert body["stores"]["tfidf"] == {"documents": documents, "index_ready": documents > 0}
 
 
+def test_restore_runs_once_per_lifespan(monkeypatch, snapshot_path):
+    api.store.save(snapshot_path)
+    load = api.store.load
+    restore_statuses = []
+
+    def record_restore(path):
+        restore_statuses.append(api.app.state.snapshot_autoload_status)
+        return load(path)
+
+    monkeypatch.setattr(api.store, "load", record_restore)
+    for expected_restores in (1, 2):
+        with TestClient(api.app) as client:
+            for _ in range(2):
+                response = client.get("/ready")
+                assert response.status_code == 200
+                assert response.json()["runtime"]["snapshot"]["autoload_status"] == "loaded"
+            assert restore_statuses == ["pending"] * expected_restores
+        assert restore_statuses == ["pending"] * expected_restores
+
+
 def test_startup_awaits_restore_without_blocking_event_loop(monkeypatch, snapshot_path):
     api.store.save(snapshot_path)
     load = api.store.load
